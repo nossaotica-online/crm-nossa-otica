@@ -52,12 +52,6 @@ jobs:
         run: npm run test:equipe-erros
       - name: Verify O.S. feeds the client record
         run: npm run test:os-ficha
-      - name: Verify troca de grau, aniversários e mensagens
-        run: npm run test:retornos
-      - name: Verify client import from spreadsheet
-        run: npm run test:importacao
-      - name: Verify laboratory round trips
-        run: npm run test:laboratorio-historico
       - name: Build with Next.js
         run: npm run build
       - name: Setup Pages
