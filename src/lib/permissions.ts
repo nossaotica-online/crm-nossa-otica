@@ -20,8 +20,8 @@ export const PERMISSION_KEYS: PermissionKey[] = [
 // para a escolha não depender de adivinhar o que cada palavra cobre.
 export const PERMISSION_LABELS: Record<PermissionKey, { nome: string; ajuda: string }> = {
   inicio: { nome: 'Painel de início', ajuda: 'A tela de abertura, com os números do dia e as tarefas.' },
-  clientes: { nome: 'Clientes', ajuda: 'Cadastro dos clientes da ótica, receita e grau.' },
-  ordens: { nome: 'Ordem de Serviço', ajuda: 'Abrir e acompanhar O.S. Inclui o valor da própria O.S.' },
+  clientes: { nome: 'Clientes', ajuda: 'Cadastro dos clientes da ótica, receita e grau, e os Retornos (troca de grau e aniversariantes).' },
+  ordens: { nome: 'Ordem de Serviço', ajuda: 'Abrir e acompanhar O.S. e os Laboratórios. Inclui o valor da própria O.S.' },
   calendario: { nome: 'Calendário e Tarefas', ajuda: 'Agenda de atendimentos e as tarefas do dia.' },
   vendas: { nome: 'Orçamentos', ajuda: 'Faturamento e orçamentos avulsos — o dinheiro da loja.' },
   metas: { nome: 'Metas', ajuda: 'Metas da equipe e quanto já foi batido.' },
@@ -36,7 +36,12 @@ export const ADMIN_ONLY: PermissionKey[] = ['equipe', 'configuracoes'];
 export const ROUTE_PERMISSION: Record<string, PermissionKey> = {
   '/': 'inicio',
   '/clientes': 'clientes',
+  // Retornos são os clientes de novo (troca de grau, aniversário); quem não
+  // vê cliente não tem para quem mandar mensagem.
+  '/retornos': 'clientes',
   '/ordens': 'ordens',
+  // Laboratório é o caminho da O.S.: mesma marcação dela.
+  '/laboratorios': 'ordens',
   '/calendario': 'calendario',
   '/vendas': 'vendas',
   '/metas': 'metas',

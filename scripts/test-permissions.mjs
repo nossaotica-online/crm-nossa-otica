@@ -93,6 +93,14 @@ checkMarcado('sub-rota segue a tela mãe', canAccessRoute('/clientes/123', balca
 checkMarcado('entra direto na primeira tela liberada',
   homeRouteFor(balcao) === '/clientes', homeRouteFor(balcao));
 
+// Telas novas seguem a marcação da tela mãe.
+checkMarcado('marcado Clientes abre Retornos', canAccessRoute('/retornos', balcao));
+checkMarcado('marcado O.S. abre Laboratórios', canAccessRoute('/laboratorios', balcao));
+const soClientes = { role: 'funcionario', permissoes: ['clientes'] };
+checkMarcado('sem O.S. NÃO abre Laboratórios', !canAccessRoute('/laboratorios', soClientes));
+const soOrdens = { role: 'funcionario', permissoes: ['ordens'] };
+checkMarcado('sem Clientes NÃO abre Retornos', !canAccessRoute('/retornos', soOrdens));
+
 // Marcar Orçamentos passa a liberar de verdade.
 const comDinheiro = { role: 'funcionario', permissoes: ['clientes', 'vendas'] };
 checkMarcado('marcar Orçamentos libera Orçamentos', canAccessRoute('/vendas', comDinheiro));

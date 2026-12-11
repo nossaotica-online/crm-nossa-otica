@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { safeWhatsAppUrl } from '@/lib/security';
-import type { ClientPrescription, ClientRecord, ServiceOrder, ServiceOrderStatus } from '@/types/clients';
+import type { ClientPrescription, ClientRecord, LabMovement, LabReason, Laboratory, ServiceOrder, ServiceOrderStatus } from '@/types/clients';
 import type { Profile } from '@/types';
 import { toCsv, downloadFile, todayStamp } from '@/lib/csv';
 import { getTodayISO, parseDecimalInput } from '@/lib/utils';
@@ -11,6 +11,8 @@ import styles from '../clientes/clientes.module.css';
 import { useConfirm } from '@/components/ConfirmDialog';
 import { writeDroppingMissingColumns, missingColumnsNotice } from '@/lib/optional-columns';
 import { syncClientFromOrder, type ClientFichaGateway } from '@/lib/os-client-sync';
+import { REASON_LABELS, addDays, currentlyAtLab, sortMovements } from '@/lib/laboratorio';
+import { readyMessage, whatsappLink } from '@/lib/retornos';
 
 const PRODUCT_OPTIONS = [
   'Óculos completo', 'Só as lentes', 'Só a armação', 'Óculos de sol', 'Lente de contato', 'Manutenção / conserto',
@@ -81,6 +83,17 @@ const intOrNull = (value: string) => {
 };
 
 
+// Lançamento de ida ou volta ao laboratório, feito de dentro da O.S.
+interface MoveForm {
+  direction: 'saida' | 'entrada';
+  laboratory: string;
+  moved_on: string;
+  expected_return: string;
+  reason: LabReason;
+  notes: string;
+  markReady: boolean;
+}
+
 interface OrderForm {
   os_number: string;
   client_id: string;
@@ -134,16 +147,30 @@ export default function OrdensPage() {
   const [salesByOrder, setSalesByOrder] = useState<Record<string, { status: string; valor: number }>>({});
   const [syncError, setSyncError] = useState('');
   const [syncing, setSyncing] = useState(false);
+  // Cadastro de laboratórios e histórico de ida e volta (migration 033). Sem a
+  // migration, a O.S. continua com a lista fixa e o lançamento fica escondido.
+  const [labs, setLabs] = useState<Laboratory[]>([]);
+  const [movements, setMovements] = useState<LabMovement[]>([]);
+  const [labTablesReady, setLabTablesReady] = useState(false);
+  const [moveFor, setMoveFor] = useState<ServiceOrder | null>(null);
+  const [moveForm, setMoveForm] = useState<MoveForm | null>(null);
+  const [moveError, setMoveError] = useState('');
+  const [moveSaving, setMoveSaving] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
-    const [ordersRes, clientsRes, teamRes, salesRes, prescriptionsRes] = await Promise.all([
+    const [ordersRes, clientsRes, teamRes, salesRes, prescriptionsRes, labsRes, movesRes] = await Promise.all([
       supabase.from('service_orders').select('*').order('created_at', { ascending: false }),
       supabase.from('clients').select('*').eq('status', 'active').order('name'),
       supabase.from('profiles').select('*'),
       supabase.from('sales').select('service_order_id, status, valor').not('service_order_id', 'is', null),
       supabase.from('client_prescriptions').select('*').order('prescription_date', { ascending: false }),
+      supabase.from('laboratories').select('*').order('name'),
+      supabase.from('lab_movements').select('*').order('moved_on', { ascending: false }),
     ]);
+    setLabTablesReady(!labsRes.error && !movesRes.error);
+    setLabs((labsRes.data || []) as Laboratory[]);
+    setMovements((movesRes.data || []) as LabMovement[]);
     const err = ordersRes.error || clientsRes.error;
     if (err) {
       setError(err.message.includes('schema cache') || err.message.includes('does not exist')
@@ -208,6 +235,14 @@ export default function OrdensPage() {
     const highest = orders.reduce((max, order) => Math.max(max, Number(order.os_number) || 0), 0);
     return String(highest + 1);
   }, [orders]);
+
+  // Laboratórios ativos do cadastro; sem cadastro ainda, a lista de sempre.
+  const labOptions = useMemo(() => {
+    const active = labs.filter((lab) => lab.active).map((lab) => lab.name);
+    return active.length > 0 ? active : LAB_OPTIONS;
+  }, [labs]);
+  const labAvgDays = (name: string) => labs.find((lab) => lab.name.trim().toLowerCase() === name.trim().toLowerCase())?.avg_days ?? null;
+  const today = getTodayISO();
 
   const balance = (total: string, down: string) => (numberOrNull(total) || 0) - (numberOrNull(down) || 0);
 
@@ -318,7 +353,7 @@ export default function OrdensPage() {
     });
     setClientTerm('');
     setClientHint('');
-    setLabOther(Boolean(order.laboratory) && !LAB_OPTIONS.includes(order.laboratory || ''));
+    setLabOther(Boolean(order.laboratory) && !labOptions.includes(order.laboratory || ''));
     setError('');
     setFormOpen(true);
   };
@@ -532,6 +567,84 @@ export default function OrdensPage() {
     await loadData();
   };
 
+  const openMove = (order: ServiceOrder, direction: 'saida' | 'entrada') => {
+    const mine = sortMovements(movements.filter((m) => m.service_order_id === order.id));
+    const lastOut = [...mine].reverse().find((m) => m.direction === 'saida');
+    const lab = direction === 'entrada'
+      ? (lastOut?.laboratory || order.laboratory || '')
+      : (order.laboratory || '');
+    const days = labAvgDays(lab);
+    setMoveFor(order);
+    setMoveError('');
+    setMoveForm({
+      direction,
+      laboratory: lab,
+      moved_on: today,
+      expected_return: direction === 'saida' && days !== null ? addDays(today, days) : '',
+      // Segunda ida da mesma O.S. quase sempre é para refazer.
+      reason: direction === 'saida' && mine.some((m) => m.direction === 'entrada') ? 'refazer_lente' : (lastOut?.reason || 'primeiro_envio'),
+      notes: '',
+      markReady: true,
+    });
+  };
+
+  const saveMove = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!moveFor || !moveForm) return;
+    const lab = moveForm.laboratory.trim();
+    if (!lab) return setMoveError('Escolha o laboratório.');
+    if (!moveForm.moved_on) return setMoveError('Informe a data.');
+    if (moveForm.expected_return && moveForm.expected_return < moveForm.moved_on) {
+      return setMoveError('A previsão de volta não pode ser antes da data de saída.');
+    }
+    setMoveSaving(true);
+    const { error: err } = await supabase.from('lab_movements').insert({
+      service_order_id: moveFor.id,
+      laboratory: lab,
+      direction: moveForm.direction,
+      moved_on: moveForm.moved_on,
+      expected_return: moveForm.direction === 'saida' ? (moveForm.expected_return || null) : null,
+      reason: moveForm.reason,
+      notes: moveForm.notes.trim() || null,
+    });
+    if (err) { setMoveSaving(false); return setMoveError(`Não foi possível lançar: ${err.message}`); }
+
+    const order = moveFor;
+    let statusNote = '';
+    if (moveForm.direction === 'saida') {
+      // A O.S. guarda o envio mais recente — é o que aparece na lista de ordens.
+      const patch: Record<string, unknown> = {
+        laboratory: lab, lab_sent_date: moveForm.moved_on, lab_due_date: moveForm.expected_return || null,
+      };
+      if (order.status === 'aberta' || order.status === 'pronta') patch.status = 'em_producao';
+      const { error: upErr } = await supabase.from('service_orders').update(patch).eq('id', order.id);
+      if (upErr) statusNote = ` (aviso: a O.S. não foi atualizada — ${upErr.message})`;
+      else if (patch.status) statusNote = ' Status → Em produção.';
+    }
+    setMoveSaving(false);
+    setMoveFor(null);
+    setMoveForm(null);
+    if (moveForm.direction === 'entrada' && moveForm.markReady && order.status !== 'pronta' && order.status !== 'entregue') {
+      await changeStatus(order, 'pronta');
+      setNotice(`Volta de ${lab} lançada na O.S. #${order.os_number}. Status → Pronta p/ retirar. Use “Avisar pronto” para chamar o cliente.`);
+      return;
+    }
+    setNotice(`${moveForm.direction === 'saida' ? `Saída para ${lab}` : `Volta de ${lab}`} lançada na O.S. #${order.os_number}.${statusNote}`);
+    await loadData();
+  };
+
+  const notifyReady = async (order: ServiceOrder) => {
+    const saldo = (order.total || 0) - (order.down_payment || 0);
+    const link = whatsappLink(order.phone, readyMessage(order.client_name, order.os_number, saldo));
+    if (!link) return setError(`A O.S. #${order.os_number} não tem um telefone com DDD válido. Corrija em Editar.`);
+    window.open(link, '_blank', 'noopener,noreferrer');
+    const { error: err } = await supabase.from('service_orders').update({ ready_notified_at: new Date().toISOString() }).eq('id', order.id);
+    setNotice(err
+      ? 'Mensagem aberta no WhatsApp. (Para guardar que o cliente foi avisado, falta rodar a migration 033 no Supabase.)'
+      : `Mensagem aberta no WhatsApp para ${order.client_name}. Marcado como avisado.`);
+    if (!err) await loadData();
+  };
+
   const removeOrder = async (order: ServiceOrder) => {
     const confirmed = await confirm({
       title: 'Excluir esta O.S.?',
@@ -626,7 +739,16 @@ export default function OrdensPage() {
                       <td data-label="Nº"><strong>#{order.os_number}</strong></td>
                       <td data-label="Cliente"><strong>{order.client_name}</strong>{order.phone ? <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{formatPhone(order.phone)}</div> : null}</td>
                       <td data-label="Produto">{order.product_type || '—'}</td>
-                      <td data-label="Laboratório">{order.laboratory ? <span style={LAB_BADGE_STYLE}>{order.laboratory}</span> : <span style={{ color: 'var(--text-secondary)' }}>—</span>}</td>
+                      <td data-label="Laboratório">
+                        {order.laboratory ? <span style={LAB_BADGE_STYLE}>{order.laboratory}</span> : <span style={{ color: 'var(--text-secondary)' }}>—</span>}
+                        {(() => {
+                          const at = currentlyAtLab(order, movements, today);
+                          if (!at) return null;
+                          return <div style={{ fontSize: 11, fontWeight: 800, marginTop: 4, color: at.overdue ? '#f87171' : '#f59e0b' }}>
+                            {at.overdue ? `⚠ atrasada ${at.daysLate}d` : `no lab há ${at.daysOut}d`}
+                          </div>;
+                        })()}
+                      </td>
                       <td data-label="Enviado ao lab">{formatDate(order.lab_sent_date)}</td>
                       <td data-label="Lab entrega em">
                         {formatDate(order.lab_due_date)}
@@ -642,6 +764,11 @@ export default function OrdensPage() {
                           <select value={order.status} onChange={(event) => void changeStatus(order, event.target.value as ServiceOrderStatus)} style={{ padding: '5px 6px', borderRadius: 7, background: 'rgba(255,255,255,.04)', color: 'var(--text-secondary)', border: '1px solid var(--glass-border-strong)', fontSize: 10 }}>
                             {STATUS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                           </select>
+                          {order.status === 'pronta' ? (
+                            <button title="Abre o WhatsApp com a mensagem de pronto" onClick={() => void notifyReady(order)} style={{ color: '#22c55e', borderColor: 'rgba(34,197,94,.4)' }}>
+                              {order.ready_notified_at ? '✓ Avisado' : '💬 Avisar pronto'}
+                            </button>
+                          ) : null}
                           <button title="Ver detalhes" onClick={() => setViewId(order.id)}>Ver</button>
                           <button onClick={() => openEdit(order)}>Editar</button>
                           <button className={styles.dangerAction} onClick={() => void removeOrder(order)}>Excluir</button>
@@ -732,7 +859,7 @@ export default function OrdensPage() {
                     }}
                   >
                     <option value="">Selecione...</option>
-                    {LAB_OPTIONS.map((option) => <option key={option} value={option}>{option}</option>)}
+                    {labOptions.map((option) => <option key={option} value={option}>{option}</option>)}
                     <option value={OTHER_LAB}>Outro laboratório...</option>
                   </select>
                 </label>
@@ -817,6 +944,9 @@ export default function OrdensPage() {
 
               <div className={styles.profileActions}>
                 <button onClick={() => { setViewId(null); openEdit(order); }}>Editar O.S.</button>
+                {labTablesReady ? <button onClick={() => openMove(order, 'saida')}>→ Saiu para o lab</button> : null}
+                {labTablesReady ? <button onClick={() => openMove(order, 'entrada')}>← Voltou do lab</button> : null}
+                {order.status === 'pronta' ? <button style={{ color: '#22c55e' }} onClick={() => void notifyReady(order)}>{order.ready_notified_at ? '✓ Avisado — avisar de novo' : '💬 Avisar pronto'}</button> : null}
                 {safeWhatsAppUrl(order.phone) ? <button onClick={() => window.open(safeWhatsAppUrl(order.phone) || '', '_blank', 'noopener,noreferrer')}>Abrir WhatsApp</button> : null}
                 <button className={styles.dangerAction} onClick={() => { setViewId(null); void removeOrder(order); }}>Excluir</button>
               </div>
@@ -839,6 +969,31 @@ export default function OrdensPage() {
                   <div className={styles.fullField}><span>Lente</span><strong>{order.lens_description || '—'}</strong></div>
                 </section>
               </section>
+
+              {labTablesReady && (() => {
+                const mine = sortMovements(movements.filter((m) => m.service_order_id === order.id)).reverse();
+                return (
+                  <section className={styles.detailSection}>
+                    <h3>Ida e volta do laboratório <b>{mine.length}</b></h3>
+                    {mine.length === 0 ? (
+                      <p className={styles.helper}>Nenhum lançamento. Use “→ Saiu para o lab” quando o pedido sair da loja.</p>
+                    ) : (
+                      <div style={{ display: 'grid', gap: 8 }}>
+                        {mine.map((m) => (
+                          <div key={m.id} style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', padding: '10px 12px', border: '1px solid var(--glass-border)', borderRadius: 10, background: 'var(--surface-subtle)', fontSize: 12 }}>
+                            <strong style={{ color: m.direction === 'saida' ? '#f59e0b' : '#22c55e', minWidth: 120 }}>{m.direction === 'saida' ? '→ Saiu da loja' : '← Voltou p/ loja'}</strong>
+                            <span>{formatDate(m.moved_on)}</span>
+                            <span style={LAB_BADGE_STYLE}>{m.laboratory}</span>
+                            <span style={{ color: 'var(--text-secondary)' }}>{REASON_LABELS[m.reason] || m.reason}</span>
+                            {m.expected_return ? <span style={{ color: 'var(--text-secondary)' }}>previsão {formatDate(m.expected_return)}</span> : null}
+                            {m.notes ? <span style={{ color: 'var(--text-secondary)', flexBasis: '100%' }}>{m.notes}</span> : null}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                );
+              })()}
 
               <section className={styles.detailSection}>
                 <h3>Grau (OD / OE)</h3>
@@ -868,6 +1023,61 @@ export default function OrdensPage() {
           </div>
         );
       })()}
+
+      {moveFor && moveForm && (
+        <div className={styles.overlay} style={{ zIndex: 1100 }} onMouseDown={() => !moveSaving && setMoveFor(null)}>
+          <form className={styles.modal} style={{ width: 'min(600px, 100%)' }} onSubmit={saveMove} onMouseDown={(event) => event.stopPropagation()}>
+            <div className={styles.modalHeader}>
+              <div>
+                <span className={styles.eyebrow}>O.S. #{moveFor.os_number} · {moveFor.client_name}</span>
+                <h2>{moveForm.direction === 'saida' ? '→ Saiu para o laboratório' : '← Voltou do laboratório'}</h2>
+              </div>
+              <button type="button" onClick={() => setMoveFor(null)}>×</button>
+            </div>
+            {moveError && <div className={styles.errorBanner}>{moveError}<button type="button" onClick={() => setMoveError('')}>×</button></div>}
+            <section className={styles.formSection}>
+              <div className={styles.formGrid}>
+                <label>Laboratório *
+                  <select value={moveForm.laboratory} onChange={(event) => {
+                    const lab = event.target.value;
+                    const days = labAvgDays(lab);
+                    setMoveForm({ ...moveForm, laboratory: lab, expected_return: moveForm.direction === 'saida' && days !== null ? addDays(moveForm.moved_on || today, days) : moveForm.expected_return });
+                  }}>
+                    <option value="">Selecione...</option>
+                    {[...new Set([...labOptions, ...(moveForm.laboratory ? [moveForm.laboratory] : [])])].map((option) => <option key={option} value={option}>{option}</option>)}
+                  </select>
+                </label>
+                <label>{moveForm.direction === 'saida' ? 'Saiu da loja em' : 'Voltou para a loja em'} *
+                  <input type="date" value={moveForm.moved_on} onChange={(event) => setMoveForm({ ...moveForm, moved_on: event.target.value })} />
+                </label>
+                <label>Motivo
+                  <select value={moveForm.reason} onChange={(event) => setMoveForm({ ...moveForm, reason: event.target.value as LabReason })}>
+                    {Object.entries(REASON_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </label>
+                {moveForm.direction === 'saida' ? (
+                  <label>Previsão de volta
+                    <input type="date" value={moveForm.expected_return} onChange={(event) => setMoveForm({ ...moveForm, expected_return: event.target.value })} />
+                  </label>
+                ) : (
+                  <label style={{ flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'end', paddingBottom: 10 }}>
+                    <input type="checkbox" style={{ width: 'auto' }} checked={moveForm.markReady} onChange={(event) => setMoveForm({ ...moveForm, markReady: event.target.checked })} />
+                    Já fica “Pronta p/ retirar”
+                  </label>
+                )}
+                <label className={styles.fullField}>Observação
+                  <textarea rows={2} maxLength={1000} value={moveForm.notes} onChange={(event) => setMoveForm({ ...moveForm, notes: event.target.value })}
+                    placeholder={moveForm.direction === 'saida' ? 'Ex: enviado pelo motoboy; lente veio riscada, foi refazer' : 'Ex: conferido, grau ok'} />
+                </label>
+              </div>
+            </section>
+            <div className={styles.modalFooter}>
+              <button type="button" className="btn btn-secondary" onClick={() => setMoveFor(null)}>Cancelar</button>
+              <button type="submit" className="btn btn-primary" disabled={moveSaving}>{moveSaving ? 'Salvando...' : 'Lançar'}</button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {confirmDialog}
     </div>

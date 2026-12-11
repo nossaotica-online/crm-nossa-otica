@@ -5,7 +5,9 @@ import { type NavItem } from '@/types';
 export const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/', icon: 'dashboard' },
   { label: 'Clientes', href: '/clientes', icon: 'leads' },
+  { label: 'Retornos', href: '/retornos', icon: 'retornos' },
   { label: 'Ordem de Serviço', href: '/ordens', icon: 'os' },
+  { label: 'Laboratórios', href: '/laboratorios', icon: 'lab' },
   { label: 'Calendário', href: '/calendario', icon: 'calendar' },
   { label: 'Equipe', href: '/equipe', icon: 'team' },
   { label: 'Orçamentos', href: '/vendas', icon: 'sales' },

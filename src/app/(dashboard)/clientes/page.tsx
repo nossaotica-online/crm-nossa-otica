@@ -19,6 +19,7 @@ import { toCsv, downloadFile, todayStamp } from '@/lib/csv';
 import { getTodayISO, parseDecimalInput } from '@/lib/utils';
 import styles from './clientes.module.css';
 import { useConfirm } from '@/components/ConfirmDialog';
+import { buildImportPreview, parseCsv, type ImportPreview } from '@/lib/importacao';
 
 const PAGE_SIZE = 10;
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
@@ -210,6 +211,12 @@ export default function ClientesPage() {
   const [prescriptionOpen, setPrescriptionOpen] = useState(false);
   const [editingPrescriptionId, setEditingPrescriptionId] = useState<string | null>(null);
   const [prescriptionForm, setPrescriptionForm] = useState<PrescriptionFormValues>(emptyPrescriptionForm());
+  // Importação por planilha: primeiro a prévia, só grava depois do "Importar".
+  const [importOpen, setImportOpen] = useState(false);
+  const [importFile, setImportFile] = useState('');
+  const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState('');
 
   const loadData = async () => {
     setLoading(true);
@@ -240,6 +247,66 @@ export default function ClientesPage() {
   };
 
   useEffect(() => { void loadData(); }, []);
+
+  const openImport = () => { setImportOpen(true); setImportFile(''); setImportPreview(null); setImportProgress(''); setError(''); };
+
+  const readImportFile = async (file: File | undefined) => {
+    if (!file) return;
+    setImportFile(file.name);
+    setImportPreview(null);
+    if (!/\.(csv|txt)$/i.test(file.name)) {
+      setError('Use um arquivo .CSV. No Excel: Arquivo → Salvar como → “CSV (separado por vírgulas)”.');
+      return;
+    }
+    const buffer = await file.arrayBuffer();
+    // Excel brasileiro costuma salvar em Windows-1252: se o UTF-8 vier com
+    // caractere quebrado, lê de novo no outro formato.
+    let text = new TextDecoder('utf-8').decode(buffer);
+    if (text.includes('\uFFFD')) text = new TextDecoder('windows-1252').decode(buffer);
+    setError('');
+    setImportPreview(buildImportPreview(parseCsv(text), clients));
+  };
+
+  const runImport = async () => {
+    if (!importPreview || importPreview.toInsert.length === 0) return;
+    setImporting(true);
+    setError('');
+    const rows = importPreview.toInsert.map(({ line: _line, ...client }) => ({ ...client, source: 'cliente_antigo' as ClientSource }));
+    let withPurchase = true;
+    let inserted = 0;
+    const failed: string[] = [];
+    const insertRows = async (batch: typeof rows) => {
+      const body = withPurchase ? batch : batch.map(({ last_purchase_date: _lp, ...rest }) => rest);
+      return supabase.from('clients').insert(body);
+    };
+    for (let i = 0; i < rows.length; i += 200) {
+      const batch = rows.slice(i, i + 200);
+      setImportProgress(`Gravando ${Math.min(i + batch.length, rows.length)} de ${rows.length}...`);
+      let { error: err } = await insertRows(batch);
+      if (err && withPurchase && /last_purchase_date/.test(err.message)) {
+        withPurchase = false;
+        ({ error: err } = await insertRows(batch));
+      }
+      if (!err) { inserted += batch.length; continue; }
+      // Um cliente com problema derruba o lote inteiro: tenta um por um para
+      // salvar os outros e dizer exatamente quem ficou de fora.
+      for (const row of batch) {
+        const { error: oneErr } = await insertRows([row]);
+        if (oneErr) failed.push(`${row.name} (${describeWriteError(oneErr)})`);
+        else inserted += 1;
+      }
+    }
+    setImporting(false);
+    setImportProgress('');
+    setImportOpen(false);
+    setNotice([
+      `${inserted} cliente(s) importado(s).`,
+      importPreview.skipped.length ? `${importPreview.skipped.length} ficaram de fora (sem telefone ou já cadastrados).` : null,
+      failed.length ? `Não entraram: ${failed.slice(0, 5).join('; ')}${failed.length > 5 ? ` e mais ${failed.length - 5}` : ''}.` : null,
+      !withPurchase ? '(A data da última compra não foi guardada: falta rodar a migration 033 no Supabase.)' : null,
+    ].filter(Boolean).join(' '));
+    await loadData();
+  };
 
   const clientById = (id: string | null) => clients.find((client) => client.id === id) || null;
   const groupById = (id: string | null) => groups.find((group) => group.id === id) || null;
@@ -609,6 +676,7 @@ export default function ClientesPage() {
           <p>Cadastro central de clientes, indicações e famílias.</p>
         </div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <button className="btn btn-secondary" onClick={openImport} title="Trazer clientes de uma planilha (CSV do Excel ou do sistema antigo)">⬆ Importar</button>
           <button className="btn btn-secondary" onClick={exportClients} title="Baixar todos os clientes (backup, abre no Excel)">⬇ Exportar</button>
           <button className="btn btn-primary" onClick={openNewClient}>+ Novo cliente</button>
         </div>
@@ -892,6 +960,63 @@ export default function ClientesPage() {
 
             <div className={styles.modalFooter}><button type="button" className="btn btn-secondary" onClick={() => setPrescriptionOpen(false)}>Cancelar</button><button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Salvando...' : (editingPrescriptionId ? 'Atualizar receita' : 'Salvar receita')}</button></div>
           </form>
+        </div>
+      )}
+
+      {importOpen && (
+        <div className={styles.overlay} onMouseDown={() => !importing && setImportOpen(false)}>
+          <div className={styles.modal} style={{ width: 'min(760px, 100%)' }} onMouseDown={(event) => event.stopPropagation()}>
+            <div className={styles.modalHeader}><div><span className={styles.eyebrow}>Clientes</span><h2>Importar clientes da planilha</h2></div><button type="button" onClick={() => !importing && setImportOpen(false)}>×</button></div>
+            {error && <div className={styles.errorBanner}>{error}<button type="button" onClick={() => setError('')}>×</button></div>}
+            <section className={styles.formSection}>
+              <p className={styles.helper} style={{ marginBottom: 12 }}>
+                Arquivo <strong>.CSV</strong> com uma linha de títulos. Precisa ter a coluna <strong>Nome</strong> e um telefone (<strong>Celular</strong>, <strong>WhatsApp</strong> ou <strong>Telefone</strong>).
+                Também aproveito, se tiver: CPF, RG, E-mail, Data de nascimento, <strong>Última compra</strong>, Endereço e Cidade.
+                No Excel: Arquivo → Salvar como → “CSV”.
+              </p>
+              <label>Escolher arquivo
+                <input type="file" accept=".csv,.txt,text/csv" disabled={importing} onChange={(event) => void readImportFile(event.target.files?.[0])} />
+              </label>
+            </section>
+            {importPreview && (
+              <section className={styles.formSection}>
+                <h3>Prévia de {importFile}</h3>
+                <div className={styles.profileGrid}>
+                  <div><span>Vão entrar</span><strong style={{ color: '#86efac', fontSize: 22 }}>{importPreview.toInsert.length}</strong></div>
+                  <div><span>Ficam de fora</span><strong style={{ color: importPreview.skipped.length ? '#fca5a5' : undefined, fontSize: 22 }}>{importPreview.skipped.length}</strong></div>
+                </div>
+                {importPreview.toInsert.length > 0 && (
+                  <div className={styles.tableWrap} style={{ marginTop: 12, maxHeight: 220, overflowY: 'auto' }}>
+                    <table style={{ minWidth: 640 }}>
+                      <thead><tr><th>Nome</th><th>Telefone</th><th>CPF</th><th>Nascimento</th><th>Última compra</th></tr></thead>
+                      <tbody>{importPreview.toInsert.slice(0, 8).map((c) => (
+                        <tr key={c.line} style={{ cursor: 'default' }}><td>{c.name}</td><td>{formatPhone(c.whatsapp)}</td><td>{c.cpf || '—'}</td><td>{c.birth_date ? formatDate(c.birth_date) : '—'}</td><td>{c.last_purchase_date ? formatDate(c.last_purchase_date) : '—'}</td></tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                )}
+                {importPreview.toInsert.length > 8 && <p className={styles.helper} style={{ marginTop: 6 }}>…e mais {importPreview.toInsert.length - 8}.</p>}
+                {importPreview.skipped.length > 0 && (
+                  <details style={{ marginTop: 12 }}>
+                    <summary style={{ cursor: 'pointer', color: 'var(--text-secondary)', fontSize: 12 }}>Ver quem fica de fora e por quê</summary>
+                    <ul style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: 12, color: 'var(--text-secondary)', maxHeight: 160, overflowY: 'auto' }}>
+                      {importPreview.skipped.slice(0, 200).map((row) => <li key={row.line}>Linha {row.line}{row.name ? ` — ${row.name}` : ''}: {row.reason}</li>)}
+                    </ul>
+                  </details>
+                )}
+                {importPreview.unknownColumns.length > 0 && (
+                  <p className={styles.helper} style={{ marginTop: 10 }}>Colunas ignoradas: {importPreview.unknownColumns.join(', ')}.</p>
+                )}
+              </section>
+            )}
+            <div className={styles.modalFooter}>
+              {importProgress && <span className={styles.helper} style={{ marginRight: 'auto', alignSelf: 'center' }}>{importProgress}</span>}
+              <button type="button" className="btn btn-secondary" disabled={importing} onClick={() => setImportOpen(false)}>Cancelar</button>
+              <button type="button" className="btn btn-primary" disabled={importing || !importPreview || importPreview.toInsert.length === 0} onClick={() => void runImport()}>
+                {importing ? 'Importando...' : `Importar ${importPreview?.toInsert.length || 0} cliente(s)`}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

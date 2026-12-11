@@ -34,6 +34,8 @@ export interface ClientRecord {
   // Quem cadastrou/atende. Existe no banco desde a migration 025 e é o que
   // limita o que vendedor e consultor enxergam.
   responsavel_id: string | null;
+  // Última compra trazida do sistema antigo na importação (migration 033).
+  last_purchase_date?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -119,8 +121,48 @@ export interface ServiceOrder {
   status: ServiceOrderStatus;
   delivery_date: string | null;
   notes: string | null;
+  // Quando o cliente foi avisado de que ficou pronto (migration 033).
+  ready_notified_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export type ContactKind = 'troca_grau' | 'aniversario';
+
+export interface ClientContact {
+  id: string;
+  client_id: string;
+  kind: ContactKind;
+  contacted_at: string;
+  user_id: string | null;
+}
+
+export interface Laboratory {
+  id: string;
+  name: string;
+  phone: string | null;
+  contact_name: string | null;
+  avg_days: number | null;
+  notes: string | null;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type LabDirection = 'saida' | 'entrada';
+export type LabReason = 'primeiro_envio' | 'refazer_lente' | 'ajuste' | 'montagem' | 'garantia' | 'outro';
+
+export interface LabMovement {
+  id: string;
+  service_order_id: string;
+  laboratory: string;
+  direction: LabDirection;
+  moved_on: string;
+  expected_return: string | null;
+  reason: LabReason;
+  notes: string | null;
+  created_by: string | null;
+  created_at: string;
 }
 
 export interface PrescriptionFormValues {

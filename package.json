@@ -11,7 +11,10 @@
     "security:test-permissions": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-permissions.mjs",
     "test:os-laboratorio": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-lab-fallback.mjs",
     "test:os-ficha": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-os-ficha.mjs",
-    "test:equipe-erros": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-team-errors.mjs"
+    "test:equipe-erros": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-team-errors.mjs",
+    "test:retornos": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-retornos.mjs",
+    "test:importacao": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-importacao.mjs",
+    "test:laboratorio-historico": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-laboratorio-historico.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.47.10",

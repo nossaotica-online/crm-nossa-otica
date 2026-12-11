@@ -17,6 +17,9 @@ const TABLES = [
   'family_relationships',
   'client_prescriptions',
   'audit_logs',
+  'client_contacts',
+  'laboratories',
+  'lab_movements',
 ];
 
 function readLocalEnvironment() {
