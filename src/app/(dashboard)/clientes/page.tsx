@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { fetchAll } from '@/lib/fetch-all';
 import type {
   ClientFormValues,
   ClientPrescription,
@@ -222,11 +223,11 @@ export default function ClientesPage() {
     setLoading(true);
     setError('');
     const [clientsResult, groupsResult, relationshipsResult, prescriptionsResult, ordersResult] = await Promise.all([
-      supabase.from('clients').select('*').order('created_at', { ascending: false }),
-      supabase.from('family_groups').select('*').order('name'),
-      supabase.from('family_relationships').select('*').order('created_at'),
-      supabase.from('client_prescriptions').select('*').order('prescription_date', { ascending: false }),
-      supabase.from('service_orders').select('*').order('created_at', { ascending: false }),
+      fetchAll((from, to) => supabase.from('clients').select('*').order('created_at', { ascending: false }).order('id').range(from, to)),
+      fetchAll((from, to) => supabase.from('family_groups').select('*').order('name').order('id').range(from, to)),
+      fetchAll((from, to) => supabase.from('family_relationships').select('*').order('created_at').order('id').range(from, to)),
+      fetchAll((from, to) => supabase.from('client_prescriptions').select('*').order('prescription_date', { ascending: false }).order('id').range(from, to)),
+      fetchAll((from, to) => supabase.from('service_orders').select('*').order('created_at', { ascending: false }).order('id').range(from, to)),
     ]);
 
     const firstError = clientsResult.error || groupsResult.error || relationshipsResult.error || prescriptionsResult.error;
@@ -301,7 +302,7 @@ export default function ClientesPage() {
     setImportOpen(false);
     setNotice([
       `${inserted} cliente(s) importado(s).`,
-      importPreview.skipped.length ? `${importPreview.skipped.length} ficaram de fora (sem telefone ou já cadastrados).` : null,
+      importPreview.skipped.length ? `${importPreview.skipped.length} ficaram de fora (sem nome ou já cadastrados).` : null,
       failed.length ? `Não entraram: ${failed.slice(0, 5).join('; ')}${failed.length > 5 ? ` e mais ${failed.length - 5}` : ''}.` : null,
       !withPurchase ? '(A data da última compra não foi guardada: falta rodar a migration 033 no Supabase.)' : null,
     ].filter(Boolean).join(' '));
@@ -429,7 +430,6 @@ export default function ClientesPage() {
     if (form.name.trim().length < 2) return setError('O nome completo é obrigatório.');
     if (form.whatsapp.trim() && whatsapp.length < 10) return setError('O WhatsApp do cliente está incompleto — confira o DDD.');
     if (form.secondary_phone.trim() && secondaryPhone.length < 10) return setError('O telefone secundário está incompleto — confira o DDD.');
-    if (!whatsapp && !secondaryPhone) return setError('Informe pelo menos um telefone: o WhatsApp do cliente ou um telefone de recado no campo secundário.');
     if (!form.source) return setError('Informe de onde veio o cliente.');
     if (duplicateClient) return setError('Este número já pertence a um cliente cadastrado.');
     if (form.referred_by_client_id && form.referred_by_client_id === editingId) return setError('Um cliente não pode indicar a si mesmo.');
@@ -763,7 +763,7 @@ export default function ClientesPage() {
                 <label className={styles.fullField}>Nome completo *<input required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
                 <label>WhatsApp do cliente<input type="tel" value={form.whatsapp} onChange={(event) => setForm({ ...form, whatsapp: formatPhone(event.target.value) })} placeholder="(62) 99999-9999" /></label>
                 <label>Telefone secundário / recado<input type="tel" value={form.secondary_phone} onChange={(event) => setForm({ ...form, secondary_phone: formatPhone(event.target.value) })} placeholder="Telefone de um familiar" /></label>
-                <p className={`${styles.helper} ${styles.fullField}`}>Pelo menos um telefone é obrigatório. Cliente sem celular próprio? Deixe o WhatsApp em branco e informe o telefone de um familiar no campo de recado.</p>
+                <p className={`${styles.helper} ${styles.fullField}`}>Os telefones são opcionais. Cliente sem celular próprio? Se tiver, informe o telefone de um familiar no campo de recado.</p>
                 {duplicateClient && <div className={`${styles.duplicateWarning} ${styles.fullField}`}><span>Este número já pertence a um cliente cadastrado.</span><button type="button" onClick={() => { setFormOpen(false); setViewClientId(duplicateClient.id); }}>Abrir cadastro existente</button></div>}
                 <label>CPF<input value={form.cpf} onChange={(event) => setForm({ ...form, cpf: event.target.value })} placeholder="000.000.000-00" /></label>
                 <label>RG<input value={form.rg} onChange={(event) => setForm({ ...form, rg: event.target.value })} /></label>
@@ -840,7 +840,7 @@ export default function ClientesPage() {
             <div className={styles.profileActions}><button onClick={() => { setViewClientId(null); openEditClient(selectedClient); }}>Editar cliente</button><button onClick={() => openWhatsapp(selectedClient)}>Abrir WhatsApp</button><button onClick={openNewPrescription}>Adicionar receita/grau</button><button onClick={() => { setViewClientId(null); openEditClient(selectedClient); }}>Vincular indicação</button><button onClick={() => document.getElementById('family-linker')?.scrollIntoView({ behavior: 'smooth' })}>Adicionar familiar</button><button onClick={() => void setArchiveStatus(selectedClient)}>{selectedClient.status === 'active' ? 'Arquivar' : 'Reativar'}</button><button className={styles.dangerAction} onClick={() => void deleteClient(selectedClient)}>Excluir</button></div>
 
             <section className={styles.profileGrid}>
-              <div><span>WhatsApp</span><strong>{selectedClient.whatsapp ? formatPhone(selectedClient.whatsapp) : 'Não tem (usar recado)'}</strong></div>
+              <div><span>WhatsApp</span><strong>{selectedClient.whatsapp ? formatPhone(selectedClient.whatsapp) : (selectedClient.secondary_phone ? 'Não tem (usar recado)' : 'Não informado')}</strong></div>
               <div><span>Telefone secundário / recado</span><strong>{selectedClient.secondary_phone ? formatPhone(selectedClient.secondary_phone) : 'Não informado'}</strong></div>
               <div><span>CPF</span><strong>{selectedClient.cpf || 'Não informado'}</strong></div>
               <div><span>RG</span><strong>{selectedClient.rg || 'Não informado'}</strong></div>
@@ -970,8 +970,8 @@ export default function ClientesPage() {
             {error && <div className={styles.errorBanner}>{error}<button type="button" onClick={() => setError('')}>×</button></div>}
             <section className={styles.formSection}>
               <p className={styles.helper} style={{ marginBottom: 12 }}>
-                Arquivo <strong>.CSV</strong> com uma linha de títulos. Precisa ter a coluna <strong>Nome</strong> e um telefone (<strong>Celular</strong>, <strong>WhatsApp</strong> ou <strong>Telefone</strong>).
-                Também aproveito, se tiver: CPF, RG, E-mail, Data de nascimento, <strong>Última compra</strong>, Endereço e Cidade.
+                Arquivo <strong>.CSV</strong> com uma linha de títulos. Só a coluna <strong>Nome</strong> é obrigatória. Cliente sem telefone também entra — nesse caso, só o <strong>CPF</strong> evita cadastro repetido.
+                Também aproveito, se tiver: Telefone (Celular ou WhatsApp), CPF, RG, E-mail, Data de nascimento, <strong>Última compra</strong>, Endereço e Cidade.
                 No Excel: Arquivo → Salvar como → “CSV”.
               </p>
               <label>Escolher arquivo
@@ -990,7 +990,7 @@ export default function ClientesPage() {
                     <table style={{ minWidth: 640 }}>
                       <thead><tr><th>Nome</th><th>Telefone</th><th>CPF</th><th>Nascimento</th><th>Última compra</th></tr></thead>
                       <tbody>{importPreview.toInsert.slice(0, 8).map((c) => (
-                        <tr key={c.line} style={{ cursor: 'default' }}><td>{c.name}</td><td>{formatPhone(c.whatsapp)}</td><td>{c.cpf || '—'}</td><td>{c.birth_date ? formatDate(c.birth_date) : '—'}</td><td>{c.last_purchase_date ? formatDate(c.last_purchase_date) : '—'}</td></tr>
+                        <tr key={c.line} style={{ cursor: 'default' }}><td>{c.name}</td><td>{formatPhone(c.whatsapp) || '—'}</td><td>{c.cpf || '—'}</td><td>{c.birth_date ? formatDate(c.birth_date) : '—'}</td><td>{c.last_purchase_date ? formatDate(c.last_purchase_date) : '—'}</td></tr>
                       ))}</tbody>
                     </table>
                   </div>
