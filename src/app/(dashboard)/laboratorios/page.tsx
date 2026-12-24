@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { fetchAll } from '@/lib/fetch-all';
 import type { LabMovement, Laboratory, ServiceOrder } from '@/types/clients';
 import { getTodayISO } from '@/lib/utils';
 import { REASON_LABELS, currentlyAtLab, sortMovements, statsByLab, type OutAtLab } from '@/lib/laboratorio';
@@ -53,8 +54,8 @@ export default function LaboratoriosPage() {
     setLoading(true);
     const [labsRes, movRes, ordersRes] = await Promise.all([
       supabase.from('laboratories').select('*').order('name'),
-      supabase.from('lab_movements').select('*').order('moved_on', { ascending: false }),
-      supabase.from('service_orders').select('*').order('created_at', { ascending: false }),
+      fetchAll((from, to) => supabase.from('lab_movements').select('*').order('moved_on', { ascending: false }).order('id').range(from, to)),
+      fetchAll((from, to) => supabase.from('service_orders').select('*').order('created_at', { ascending: false }).order('id').range(from, to)),
     ]);
     const missingTables = Boolean(labsRes.error || movRes.error);
     setMissing(missingTables);
