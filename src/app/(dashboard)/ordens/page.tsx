@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { fetchAll } from '@/lib/fetch-all';
 import { safeWhatsAppUrl } from '@/lib/security';
 import type { ClientPrescription, ClientRecord, LabMovement, LabReason, Laboratory, ServiceOrder, ServiceOrderStatus } from '@/types/clients';
 import type { Profile } from '@/types';
@@ -160,13 +161,13 @@ export default function OrdensPage() {
   const loadData = async () => {
     setLoading(true);
     const [ordersRes, clientsRes, teamRes, salesRes, prescriptionsRes, labsRes, movesRes] = await Promise.all([
-      supabase.from('service_orders').select('*').order('created_at', { ascending: false }),
-      supabase.from('clients').select('*').eq('status', 'active').order('name'),
+      fetchAll((from, to) => supabase.from('service_orders').select('*').order('created_at', { ascending: false }).order('id').range(from, to)),
+      fetchAll((from, to) => supabase.from('clients').select('*').eq('status', 'active').order('name').order('id').range(from, to)),
       supabase.from('profiles').select('*'),
-      supabase.from('sales').select('service_order_id, status, valor').not('service_order_id', 'is', null),
-      supabase.from('client_prescriptions').select('*').order('prescription_date', { ascending: false }),
+      fetchAll((from, to) => supabase.from('sales').select('id, service_order_id, status, valor').not('service_order_id', 'is', null).order('id').range(from, to)),
+      fetchAll((from, to) => supabase.from('client_prescriptions').select('*').order('prescription_date', { ascending: false }).order('id').range(from, to)),
       supabase.from('laboratories').select('*').order('name'),
-      supabase.from('lab_movements').select('*').order('moved_on', { ascending: false }),
+      fetchAll((from, to) => supabase.from('lab_movements').select('*').order('moved_on', { ascending: false }).order('id').range(from, to)),
     ]);
     setLabTablesReady(!labsRes.error && !movesRes.error);
     setLabs((labsRes.data || []) as Laboratory[]);
@@ -391,13 +392,14 @@ export default function OrdensPage() {
 
     // Ordem NOVA sem cliente vinculado: cadastra o cliente automaticamente
     if (!editingId && !clientId) {
-      if (phoneDigits.length < 10) { setSaving(false); return setError('Informe o telefone do cliente (com DDD) — é assim que o cadastro é criado.'); }
-      const existing = clients.find((c) => c.whatsapp === phoneDigits || c.secondary_phone === phoneDigits);
+      // Telefone é opcional; só recusa número digitado pela metade.
+      if (phoneDigits && phoneDigits.length < 10) { setSaving(false); return setError('O telefone do cliente está incompleto — confira o DDD ou deixe em branco.'); }
+      const existing = phoneDigits ? clients.find((c) => c.whatsapp === phoneDigits || c.secondary_phone === phoneDigits) : undefined;
       if (existing) {
         clientId = existing.id;
       } else {
         const { data: newClient, error: clientError } = await supabase.from('clients')
-          .insert({ name, whatsapp: phoneDigits, cpf: form.cpf.trim() || null, rg: form.rg.trim() || null, source: 'loja' })
+          .insert({ name, whatsapp: phoneDigits || null, cpf: form.cpf.trim() || null, rg: form.rg.trim() || null, source: 'loja' })
           .select('id').single();
         if (clientError || !newClient) {
           setSaving(false);
