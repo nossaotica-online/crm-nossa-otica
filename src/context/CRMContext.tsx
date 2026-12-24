@@ -4,6 +4,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Booking, Sale, Goal, Profile, Task } from '@/types';
 import { ClientRecord } from '@/types/clients';
 import { createClient } from '@/lib/supabase/client';
+import { fetchAll } from '@/lib/fetch-all';
 import { getTodayISO } from '@/lib/utils';
 import { sanitizeOptionalText, sanitizePlainText } from '@/lib/security';
 import { teamMemberErrorMessage } from '@/lib/team-errors';
@@ -68,10 +69,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const [teamRes, bookingsRes, salesRes, goalsRes, tasksRes, clientsRes] = await Promise.all([
       supabase.from('profiles').select('*'),
       supabase.from('bookings').select('*').order('data', { ascending: true }),
-      supabase.from('sales').select('*').order('created_at', { ascending: false }),
+      fetchAll((from, to) => supabase.from('sales').select('*').order('created_at', { ascending: false }).order('id').range(from, to)),
       supabase.from('goals').select('*'),
       supabase.from('tasks').select('*').order('data', { ascending: true }),
-      supabase.from('clients').select('*').order('name', { ascending: true }),
+      fetchAll((from, to) => supabase.from('clients').select('*').order('name', { ascending: true }).order('id').range(from, to)),
     ]);
 
     if (clientsRes.data) setClients(clientsRes.data as ClientRecord[]);
@@ -92,7 +93,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const { data } = await supabase.from('bookings').select('*').order('data', { ascending: true });
       if (data) setBookings(data as Booking[]);
     } else if (table === 'sales') {
-      const { data } = await supabase.from('sales').select('*').order('created_at', { ascending: false });
+      const { data } = await fetchAll((from, to) => supabase.from('sales').select('*').order('created_at', { ascending: false }).order('id').range(from, to));
       if (data) setSales(data as Sale[]);
     } else if (table === 'goals') {
       const { data } = await supabase.from('goals').select('*');
@@ -101,7 +102,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const { data } = await supabase.from('tasks').select('*').order('data', { ascending: true });
       if (data) setTasks(data as Task[]);
     } else {
-      const { data } = await supabase.from('clients').select('*').order('name', { ascending: true });
+      const { data } = await fetchAll((from, to) => supabase.from('clients').select('*').order('name', { ascending: true }).order('id').range(from, to));
       if (data) setClients(data as ClientRecord[]);
     }
   };
@@ -109,16 +110,25 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     loadData();
 
+    // Uma importação dispara um aviso por cliente gravado. Espera os avisos
+    // pararem para recarregar a tabela uma vez só, e não centenas.
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const scheduleReload = (table: Parameters<typeof reloadChangedTable>[0]) => {
+      clearTimeout(timers.get(table));
+      timers.set(table, setTimeout(() => void reloadChangedTable(table), 500));
+    };
+
     // Set up realtime subscriptions
     const channel = supabase.channel('schema-db-changes')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'bookings' }, () => void reloadChangedTable('bookings'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'sales' }, () => void reloadChangedTable('sales'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'goals' }, () => void reloadChangedTable('goals'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, () => void reloadChangedTable('tasks'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'clients' }, () => void reloadChangedTable('clients'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'bookings' }, () => scheduleReload('bookings'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'sales' }, () => scheduleReload('sales'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'goals' }, () => scheduleReload('goals'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, () => scheduleReload('tasks'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'clients' }, () => scheduleReload('clients'))
       .subscribe();
 
     return () => {
+      timers.forEach((timer) => clearTimeout(timer));
       supabase.removeChannel(channel);
     };
   }, []);
