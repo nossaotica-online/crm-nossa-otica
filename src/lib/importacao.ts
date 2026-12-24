@@ -172,22 +172,25 @@ export const buildImportPreview = (rows: string[][], existing: ExistingClient[])
     let secondary = parsePhoneBR(cell(row, 'secondary_phone'));
     if (!whatsapp && secondary) { whatsapp = secondary; secondary = null; }
     if (secondary === whatsapp) secondary = null;
-    if (!whatsapp) { skipped.push({ line, name, reason: 'sem telefone com DDD' }); return; }
+    // Telefone é opcional. Número sem DDD não cabe no campo: vai para a
+    // observação, para não se perder.
+    const incompletePhones = whatsapp ? [] : [cell(row, 'whatsapp'), cell(row, 'secondary_phone')].filter((raw) => /[0-9]/.test(raw));
 
     const cpfDigits = digitsOf(cell(row, 'cpf'));
     const cpf = cpfDigits.length === 11
       ? `${cpfDigits.slice(0, 3)}.${cpfDigits.slice(3, 6)}.${cpfDigits.slice(6, 9)}-${cpfDigits.slice(9)}`
       : null;
 
-    if (phonesTaken.has(whatsapp)) { skipped.push({ line, name, reason: 'telefone já cadastrado' }); return; }
+    if (whatsapp && phonesTaken.has(whatsapp)) { skipped.push({ line, name, reason: 'telefone já cadastrado' }); return; }
     if (cpfDigits.length === 11 && cpfsTaken.has(cpfDigits)) { skipped.push({ line, name, reason: 'CPF já cadastrado' }); return; }
 
-    phonesTaken.add(whatsapp);
+    if (whatsapp) phonesTaken.add(whatsapp);
     if (secondary) phonesTaken.add(secondary);
     if (cpfDigits.length === 11) cpfsTaken.add(cpfDigits);
 
     const email = cell(row, 'email').toLowerCase();
     const notes = [
+      incompletePhones.length ? `Telefone incompleto na planilha: ${incompletePhones.join(', ')}` : null,
       cell(row, 'address') ? `Endereço: ${cell(row, 'address')}` : null,
       cell(row, 'city') ? `Cidade: ${cell(row, 'city')}` : null,
       cell(row, 'notes') || null,
