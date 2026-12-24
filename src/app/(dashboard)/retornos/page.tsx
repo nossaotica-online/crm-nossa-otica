@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { fetchAll } from '@/lib/fetch-all';
 import type { ClientContact, ClientPrescription, ClientRecord, ContactKind, ServiceOrder } from '@/types/clients';
 import { getTodayISO } from '@/lib/utils';
 import { MONTH_LABELS } from '@/lib/constants';
@@ -54,10 +55,10 @@ export default function RetornosPage() {
   const loadData = async () => {
     setLoading(true);
     const [clientsRes, ordersRes, prescriptionsRes, contactsRes] = await Promise.all([
-      supabase.from('clients').select('*').eq('status', 'active').order('name'),
-      supabase.from('service_orders').select('client_id, status, created_at, delivery_date'),
-      supabase.from('client_prescriptions').select('client_id, prescription_date'),
-      supabase.from('client_contacts').select('*').order('contacted_at', { ascending: false }),
+      fetchAll((from, to) => supabase.from('clients').select('*').eq('status', 'active').order('name').order('id').range(from, to)),
+      fetchAll((from, to) => supabase.from('service_orders').select('id, client_id, status, created_at, delivery_date').order('id').range(from, to)),
+      fetchAll((from, to) => supabase.from('client_prescriptions').select('id, client_id, prescription_date').order('id').range(from, to)),
+      fetchAll((from, to) => supabase.from('client_contacts').select('*').order('contacted_at', { ascending: false }).order('id').range(from, to)),
     ]);
     if (clientsRes.error) setError(`Não foi possível carregar os clientes: ${clientsRes.error.message}`);
     setClients((clientsRes.data || []) as ClientRecord[]);
