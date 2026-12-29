@@ -108,7 +108,21 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   useEffect(() => {
-    loadData();
+    // Este provedor já está montado na tela de login, antes de existir sessão.
+    // Buscar os dados só na montagem deixava o CRM vazio até alguém recarregar
+    // a página. Agora a busca acontece quando há uma pessoa logada, e uma vez
+    // por pessoa: o Supabase repete o SIGNED_IN sempre que a aba volta ao foco.
+    let carregadoPara: string | null = null;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!session) {
+        carregadoPara = null;
+        return;
+      }
+      if (session.user.id === carregadoPara) return;
+      carregadoPara = session.user.id;
+      // Fora do callback: consultar o Supabase aqui dentro pode travar o login.
+      setTimeout(() => void loadData(), 0);
+    });
 
     // Uma importação dispara um aviso por cliente gravado. Espera os avisos
     // pararem para recarregar a tabela uma vez só, e não centenas.
@@ -128,6 +142,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .subscribe();
 
     return () => {
+      subscription.unsubscribe();
       timers.forEach((timer) => clearTimeout(timer));
       supabase.removeChannel(channel);
     };
