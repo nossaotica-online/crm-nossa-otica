@@ -217,7 +217,9 @@ export default function DashboardLayout({
     localStorage.setItem('nossa-otica-session-started-at', String(startedAt));
 
     const expireSession = async () => {
-      await supabase.auth.signOut();
+      // 'local': encerra só este aparelho. O padrão do Supabase é encerrar em
+      // todos, e um computador parado derrubava quem trabalhava em outro.
+      await supabase.auth.signOut({ scope: 'local' });
       localStorage.removeItem('nossa-otica-last-activity');
       localStorage.removeItem('nossa-otica-session-started-at');
       router.replace('/login');
@@ -443,7 +445,7 @@ export default function DashboardLayout({
             type="button"
             onClick={async () => {
               const supabase = createClient();
-              await supabase.auth.signOut();
+              await supabase.auth.signOut({ scope: 'local' });
               localStorage.removeItem('nossa-otica-last-activity');
               localStorage.removeItem('nossa-otica-session-started-at');
               router.replace('/login');
