@@ -31,7 +31,11 @@ export default function LoginPage() {
       setError('Não foi possível entrar. Verifique suas credenciais e tente novamente.');
       setLoading(false);
     } else {
-      localStorage.setItem('nossa-otica-session-started-at', String(Date.now()));
+      // Zera as duas contagens. A de inatividade sobrava da sessão anterior e
+      // derrubava quem entrava depois de mais de 30 minutos parado.
+      const agora = String(Date.now());
+      localStorage.setItem('nossa-otica-session-started-at', agora);
+      localStorage.setItem('nossa-otica-last-activity', agora);
       router.push('/');
       router.refresh();
     }
