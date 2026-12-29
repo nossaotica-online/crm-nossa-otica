@@ -14,7 +14,8 @@ export default function DashboardPage() {
   const router = useRouter();
   const handleLogout = async () => {
     const supabase = createClient();
-    await supabase.auth.signOut();
+    // Só este aparelho; os outros continuam logados.
+    await supabase.auth.signOut({ scope: 'local' });
     router.push('/login');
   };
   const [timeFilter, setTimeFilter] = useState<'today' | 'week'>('week');
